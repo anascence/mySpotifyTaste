@@ -3,6 +3,8 @@ package auth
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -75,16 +77,21 @@ func (h *AuthHandler) Callback(c *gin.Context) {
 		return
 	}
 
-	cookieState, err := c.Cookie(stateCookieName)
-	if err != nil || !containsState(cookieState, state) {
+	states := cookieStates(c)
+	if !containsState(states, state) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid state parameter"})
 		return
 	}
-	consumeStateCookie(c, state)
+	consumeStateCookie(c, states, state)
 
 	token, user, err := h.service.Exchange(c, code, state)
+	if errors.Is(err, ErrInvalidState) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid state parameter"})
+		return
+	}
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		log.Printf("spotify callback exchange failed: %v", err)
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Failed to exchange authorization code"})
 		return
 	}
 
@@ -115,8 +122,13 @@ func cookieStates(c *gin.Context) []string {
 	if err != nil {
 		return nil
 	}
+	return splitStates(raw)
+}
+
+// splitStates splits a cookie value into its non-empty states.
+func splitStates(cookieValue string) []string {
 	var states []string
-	for _, state := range strings.Split(raw, stateSeparator) {
+	for _, state := range strings.Split(cookieValue, stateSeparator) {
 		if state != "" {
 			states = append(states, state)
 		}
@@ -126,8 +138,8 @@ func cookieStates(c *gin.Context) []string {
 
 // consumeStateCookie removes the used state from the oauth_state cookie and
 // drops the cookie only when no other login is still waiting.
-func consumeStateCookie(c *gin.Context, used string) {
-	remaining := removeState(cookieStates(c), used)
+func consumeStateCookie(c *gin.Context, states []string, used string) {
+	remaining := removeState(states, used)
 	if len(remaining) == 0 {
 		setStateCookie(c, "", -1)
 		return
@@ -146,18 +158,12 @@ func removeState(states []string, used string) []string {
 	return kept
 }
 
-// containsState reports whether the cookie carries the given state.
-func containsState(cookieValue, state string) bool {
+// containsState reports whether the states include the given one.
+func containsState(states []string, state string) bool {
 	if state == "" {
 		return false
 	}
-	found := false
-	for _, candidate := range strings.Split(cookieValue, stateSeparator) {
-		if subtle.ConstantTimeCompare([]byte(candidate), []byte(state)) == 1 {
-			found = true
-		}
-	}
-	return found
+	return len(removeState(states, state)) != len(states)
 }
 
 // frontendCallbackURL builds the redirect back to the frontend with the session

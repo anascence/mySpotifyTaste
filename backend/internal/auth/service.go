@@ -14,7 +14,13 @@ import (
 	"golang.org/x/oauth2"
 )
 
-const stateTTL = 15 * time.Minute
+const (
+	stateTTL   = 15 * time.Minute
+	sessionTTL = 24 * time.Hour
+)
+
+// ErrInvalidState is returned when the OAuth state is unknown, already used or expired.
+var ErrInvalidState = errors.New("invalid or expired state")
 
 type User struct {
 	ID           string `json:"id"`
@@ -92,7 +98,7 @@ func (s *SpotifyAuthService) ConsumeState(state string) bool {
 // Exchange exchanges the auth code for tokens and gets user info
 func (s *SpotifyAuthService) Exchange(ctx context.Context, code, state string) (*oauth2.Token, *User, error) {
 	if !s.ConsumeState(state) {
-		return nil, nil, errors.New("invalid or expired state")
+		return nil, nil, ErrInvalidState
 	}
 
 	token, err := s.authenticator.Exchange(ctx, code)
@@ -130,11 +136,10 @@ func largestImageURL(images []spotify.Image) string {
 	return largest.URL
 }
 
+// GenerateJWT signs a session token that outlives the Spotify access token, so
+// the refresh token inside it stays reachable while the Spotify token expires.
 func (s *SpotifyAuthService) GenerateJWT(user *User, spotifyToken *oauth2.Token) (string, error) {
-	expiresAt := time.Now().Add(time.Hour)
-	if !spotifyToken.Expiry.IsZero() {
-		expiresAt = spotifyToken.Expiry
-	}
+	now := time.Now()
 	claims := jwt.MapClaims{
 		"sub":           user.ID,
 		"name":          user.DisplayName,
@@ -142,8 +147,8 @@ func (s *SpotifyAuthService) GenerateJWT(user *User, spotifyToken *oauth2.Token)
 		"profile_image": user.ProfileImage,
 		"spotify_token": spotifyToken.AccessToken,
 		"refresh_token": spotifyToken.RefreshToken,
-		"exp":           expiresAt.Unix(),
-		"iat":           time.Now().Unix(),
+		"exp":           now.Add(sessionTTL).Unix(),
+		"iat":           now.Unix(),
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	tokenString, err := token.SignedString(s.jwtSecret)

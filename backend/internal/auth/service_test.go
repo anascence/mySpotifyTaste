@@ -1,10 +1,14 @@
 package auth
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v4"
 	"github.com/zmb3/spotify/v2"
+	"golang.org/x/oauth2"
 )
 
 func newTestService() *SpotifyAuthService {
@@ -54,6 +58,43 @@ func TestGetAuthURLDropsExpiredStates(t *testing.T) {
 
 	if _, exists := service.states["old"]; exists {
 		t.Fatal("expired state was kept")
+	}
+}
+
+func TestExchangeRejectsUnknownState(t *testing.T) {
+	service := newTestService()
+
+	_, _, err := service.Exchange(context.Background(), "code", "unknown-state")
+	if !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("Exchange error = %v, want ErrInvalidState", err)
+	}
+}
+
+func TestGenerateJWTOutlivesSpotifyToken(t *testing.T) {
+	service := newTestService()
+	spotifyToken := &oauth2.Token{AccessToken: "access", Expiry: time.Now().Add(time.Hour)}
+
+	signed, err := service.GenerateJWT(&User{ID: "u1"}, spotifyToken)
+	if err != nil {
+		t.Fatalf("GenerateJWT: %v", err)
+	}
+
+	token, err := jwt.Parse(signed, func(token *jwt.Token) (interface{}, error) {
+		return []byte("jwt-secret"), nil
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok || !token.Valid {
+		t.Fatal("generated token is not valid")
+	}
+	exp, ok := claims["exp"].(float64)
+	if !ok {
+		t.Fatalf("exp claim missing: %v", claims)
+	}
+	if int64(exp) <= spotifyToken.Expiry.Unix() {
+		t.Fatalf("session token expires at %d, should outlive the Spotify token expiring at %d", int64(exp), spotifyToken.Expiry.Unix())
 	}
 }
 

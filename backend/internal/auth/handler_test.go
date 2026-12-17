@@ -113,7 +113,7 @@ func TestLoginKeepsRecentStatesInCookie(t *testing.T) {
 	}
 
 	for _, state := range states {
-		if !containsState(cookieValue, state) {
+		if !containsState(splitStates(cookieValue), state) {
 			t.Fatalf("cookie %q should contain state %q from an earlier login", cookieValue, state)
 		}
 	}
@@ -155,9 +155,8 @@ func TestConsumeStateCookieKeepsOtherStates(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(recorder)
 			c.Request = httptest.NewRequest(http.MethodGet, "/callback", nil)
-			c.Request.AddCookie(&http.Cookie{Name: stateCookieName, Value: tt.cookie})
 
-			consumeStateCookie(c, tt.used)
+			consumeStateCookie(c, splitStates(tt.cookie), tt.used)
 
 			cookies := recorder.Result().Cookies()
 			if len(cookies) != 1 || cookies[0].Value != tt.wantValue {
