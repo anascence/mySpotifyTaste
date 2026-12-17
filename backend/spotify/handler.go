@@ -1,10 +1,12 @@
 package spotify
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/zmb3/spotify/v2"
 )
 
 const (
@@ -34,6 +36,17 @@ func requireSpotifyToken(c *gin.Context) (string, bool) {
 	return token, true
 }
 
+// writeSpotifyError answers 401 when Spotify rejected our access token, so the
+// frontend knows to call /api/auth/refresh, and 500 for anything else.
+func writeSpotifyError(c *gin.Context, err error, message string) {
+	var spotifyErr spotify.Error
+	if errors.As(err, &spotifyErr) && spotifyErr.Status == http.StatusUnauthorized {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Spotify token expired"})
+		return
+	}
+	c.JSON(http.StatusInternalServerError, gin.H{"error": message})
+}
+
 // limitFromQuery reads the limit query parameter, falling back to defaultLimit
 // when it is missing, not a number, or outside 1..maxLimit.
 func limitFromQuery(c *gin.Context) int {
@@ -53,7 +66,7 @@ func handleProfile(c *gin.Context) {
 
 	user, err := getProfile(c, token)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get user profile"})
+		writeSpotifyError(c, err, "Failed to get user profile")
 		return
 	}
 
@@ -69,7 +82,7 @@ func handleCurrentlyPlaying(c *gin.Context) {
 
 	currentlyPlaying, err := getCurrentlyPlaying(c, token)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get currently playing track"})
+		writeSpotifyError(c, err, "Failed to get currently playing track")
 		return
 	}
 
@@ -94,7 +107,7 @@ func handleTopTracks(c *gin.Context) {
 
 	tracks, err := getTopTracks(c, token, c.DefaultQuery("time_range", "medium_term"), limitFromQuery(c))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get top tracks"})
+		writeSpotifyError(c, err, "Failed to get top tracks")
 		return
 	}
 
@@ -113,7 +126,7 @@ func handleTopArtists(c *gin.Context) {
 
 	artists, err := getTopArtists(c, token, c.DefaultQuery("time_range", "medium_term"), limitFromQuery(c))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get top artists"})
+		writeSpotifyError(c, err, "Failed to get top artists")
 		return
 	}
 
@@ -131,7 +144,7 @@ func handleRecentlyPlayed(c *gin.Context) {
 
 	recentlyPlayed, err := getRecentlyPlayed(c, token, limitFromQuery(c))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get recently played tracks"})
+		writeSpotifyError(c, err, "Failed to get recently played tracks")
 		return
 	}
 

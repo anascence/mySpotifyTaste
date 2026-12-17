@@ -1,6 +1,8 @@
 package spotify
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -8,6 +10,34 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/zmb3/spotify/v2"
 )
+
+func TestWriteSpotifyError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+	}{
+		{name: "spotify 401", err: spotify.Error{Status: http.StatusUnauthorized, Message: "The access token expired"}, wantStatus: http.StatusUnauthorized},
+		{name: "wrapped spotify 401", err: fmt.Errorf("now-playing: %w", spotify.Error{Status: http.StatusUnauthorized}), wantStatus: http.StatusUnauthorized},
+		{name: "spotify 500", err: spotify.Error{Status: http.StatusInternalServerError}, wantStatus: http.StatusInternalServerError},
+		{name: "other error", err: errors.New("network down"), wantStatus: http.StatusInternalServerError},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+
+			writeSpotifyError(c, tt.err, "Failed to get top tracks")
+
+			if recorder.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d", recorder.Code, tt.wantStatus)
+			}
+		})
+	}
+}
 
 func TestLimitFromQuery(t *testing.T) {
 	gin.SetMode(gin.TestMode)
