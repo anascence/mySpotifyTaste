@@ -136,6 +136,40 @@ func TestLoginSetsSecureCookieBehindTLSProxy(t *testing.T) {
 	}
 }
 
+func TestConsumeStateCookieKeepsOtherStates(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tests := []struct {
+		name       string
+		cookie     string
+		used       string
+		wantValue  string
+		wantMaxAge int
+	}{
+		{name: "last state clears cookie", cookie: "stateA", used: "stateA", wantValue: "", wantMaxAge: -1},
+		{name: "keeps remaining states", cookie: "stateA.stateB", used: "stateA", wantValue: "stateB", wantMaxAge: int(stateTTL.Seconds())},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodGet, "/callback", nil)
+			c.Request.AddCookie(&http.Cookie{Name: stateCookieName, Value: tt.cookie})
+
+			consumeStateCookie(c, tt.used)
+
+			cookies := recorder.Result().Cookies()
+			if len(cookies) != 1 || cookies[0].Value != tt.wantValue {
+				t.Fatalf("cookie = %v, want value %q", cookies, tt.wantValue)
+			}
+			if cookies[0].MaxAge != tt.wantMaxAge {
+				t.Fatalf("MaxAge = %d, want %d", cookies[0].MaxAge, tt.wantMaxAge)
+			}
+		})
+	}
+}
+
 func TestCallbackRejectsMissingOrMismatchedStateCookie(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

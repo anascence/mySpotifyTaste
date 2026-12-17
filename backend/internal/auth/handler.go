@@ -80,7 +80,7 @@ func (h *AuthHandler) Callback(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid state parameter"})
 		return
 	}
-	setStateCookie(c, "", -1)
+	consumeStateCookie(c, state)
 
 	token, user, err := h.service.Exchange(c, code, state)
 	if err != nil {
@@ -122,6 +122,28 @@ func cookieStates(c *gin.Context) []string {
 		}
 	}
 	return states
+}
+
+// consumeStateCookie removes the used state from the oauth_state cookie and
+// drops the cookie only when no other login is still waiting.
+func consumeStateCookie(c *gin.Context, used string) {
+	remaining := removeState(cookieStates(c), used)
+	if len(remaining) == 0 {
+		setStateCookie(c, "", -1)
+		return
+	}
+	setStateCookie(c, strings.Join(remaining, stateSeparator), int(stateTTL.Seconds()))
+}
+
+// removeState returns the states without the used one.
+func removeState(states []string, used string) []string {
+	kept := make([]string, 0, len(states))
+	for _, state := range states {
+		if subtle.ConstantTimeCompare([]byte(state), []byte(used)) != 1 {
+			kept = append(kept, state)
+		}
+	}
+	return kept
 }
 
 // containsState reports whether the cookie carries the given state.
