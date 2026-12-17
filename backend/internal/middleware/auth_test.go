@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,11 +88,12 @@ func TestAuthMiddleware(t *testing.T) {
 		name       string
 		header     string
 		wantStatus int
+		wantToken  string
 	}{
 		{name: "missing header", header: "", wantStatus: http.StatusUnauthorized},
 		{name: "wrong scheme", header: "Basic abc", wantStatus: http.StatusUnauthorized},
 		{name: "bad token", header: "Bearer not-a-jwt", wantStatus: http.StatusUnauthorized},
-		{name: "valid token", header: "Bearer " + valid, wantStatus: http.StatusOK},
+		{name: "valid token", header: "Bearer " + valid, wantStatus: http.StatusOK, wantToken: "access"},
 	}
 
 	for _, tt := range tests {
@@ -111,6 +113,9 @@ func TestAuthMiddleware(t *testing.T) {
 
 			if recorder.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d", recorder.Code, tt.wantStatus)
+			}
+			if tt.wantToken != "" && !strings.Contains(recorder.Body.String(), `"spotify_token":"`+tt.wantToken+`"`) {
+				t.Fatalf("handler did not receive spotify_token %q: body = %s", tt.wantToken, recorder.Body.String())
 			}
 		})
 	}
