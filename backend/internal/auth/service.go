@@ -60,7 +60,7 @@ func (s *SpotifyAuthService) GetAuthURL() (string, string, error) {
 	if _, err := rand.Read(b); err != nil {
 		return "", "", err
 	}
-	state := base64.URLEncoding.EncodeToString(b)
+	state := base64.RawURLEncoding.EncodeToString(b)
 
 	s.mu.Lock()
 	now := time.Now()

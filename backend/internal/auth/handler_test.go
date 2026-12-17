@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -32,6 +33,92 @@ func TestFrontendCallbackURLKeepsExistingQuery(t *testing.T) {
 	}
 	if parsed.Host != "app.example" {
 		t.Fatalf("host = %q, want app.example", parsed.Host)
+	}
+}
+
+func TestFrontendCallbackURLKeepsFragment(t *testing.T) {
+	handler := NewAuthHandler(newTestService(), "https://app.example/#/auth/callback")
+
+	got := handler.frontendCallbackURL("jwt-token", &User{ID: "u1"})
+	parsed, err := url.Parse(got)
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+
+	if parsed.Fragment != "/auth/callback" {
+		t.Fatalf("fragment = %q, want /auth/callback (url: %s)", parsed.Fragment, got)
+	}
+	if parsed.Query().Get("token") != "jwt-token" {
+		t.Fatalf("token must stay in the query string, got url: %s", got)
+	}
+}
+
+func TestLoginSetsStateCookie(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	handler := NewAuthHandler(newTestService(), "http://localhost:3000/auth/callback")
+	router := gin.New()
+	router.GET("/login", handler.Login)
+
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/login", nil))
+
+	var body struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+
+	cookies := recorder.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != stateCookieName {
+		t.Fatalf("want one %s cookie, got %v", stateCookieName, cookies)
+	}
+	cookie := cookies[0]
+	if cookie.Value != body.State {
+		t.Fatalf("cookie value = %q, want state %q", cookie.Value, body.State)
+	}
+	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("cookie flags: HttpOnly=%v SameSite=%v", cookie.HttpOnly, cookie.SameSite)
+	}
+}
+
+func TestCallbackRejectsMissingOrMismatchedStateCookie(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tests := []struct {
+		name   string
+		cookie string
+	}{
+		{name: "no cookie"},
+		{name: "wrong cookie", cookie: "some-other-state"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := newTestService()
+			handler := NewAuthHandler(service, "http://localhost:3000/auth/callback")
+			_, state, err := service.GetAuthURL()
+			if err != nil {
+				t.Fatalf("GetAuthURL: %v", err)
+			}
+
+			router := gin.New()
+			router.GET("/callback", handler.Callback)
+
+			request := httptest.NewRequest(http.MethodGet, "/callback?code=abc&state="+url.QueryEscape(state), nil)
+			if tt.cookie != "" {
+				request.AddCookie(&http.Cookie{Name: stateCookieName, Value: tt.cookie})
+			}
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
+			}
+			if !service.ConsumeState(state) {
+				t.Fatal("state must stay unused after a rejected callback")
+			}
+		})
 	}
 }
 

@@ -1,16 +1,20 @@
 package auth
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v4"
 
 	"myspotifytaste/internal/middleware"
 )
+
+const stateCookieName = "oauth_state"
+
+const stateCookiePath = "/api/auth"
 
 type AuthHandler struct {
 	service     *SpotifyAuthService
@@ -39,6 +43,11 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
+	// The cookie ties the state to this browser, so a callback URL completed
+	// in another browser is rejected.
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(stateCookieName, state, int(stateTTL.Seconds()), stateCookiePath, "", c.Request.TLS != nil, true)
+
 	c.JSON(http.StatusOK, gin.H{
 		"login_url": url,
 		"state":     state,
@@ -58,6 +67,14 @@ func (h *AuthHandler) Callback(c *gin.Context) {
 		return
 	}
 
+	cookieState, err := c.Cookie(stateCookieName)
+	if err != nil || subtle.ConstantTimeCompare([]byte(cookieState), []byte(state)) != 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid state parameter"})
+		return
+	}
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(stateCookieName, "", -1, stateCookiePath, "", c.Request.TLS != nil, true)
+
 	token, user, err := h.service.Exchange(c, code, state)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -76,15 +93,15 @@ func (h *AuthHandler) Callback(c *gin.Context) {
 // frontendCallbackURL builds the redirect back to the frontend with the session
 // token and the user's public profile in the query string.
 func (h *AuthHandler) frontendCallbackURL(jwtToken string, user *User) string {
-	query := url.Values{}
+	target, err := url.Parse(h.frontendURL)
+	if err != nil {
+		return h.frontendURL
+	}
+	query := target.Query()
 	query.Set("token", jwtToken)
 	query.Set("user", encodeUserToJSON(user))
-
-	separator := "?"
-	if strings.Contains(h.frontendURL, "?") {
-		separator = "&"
-	}
-	return h.frontendURL + separator + query.Encode()
+	target.RawQuery = query.Encode()
+	return target.String()
 }
 
 func encodeUserToJSON(user *User) string {
