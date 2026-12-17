@@ -82,6 +82,60 @@ func TestLoginSetsStateCookie(t *testing.T) {
 	}
 }
 
+func TestLoginKeepsRecentStatesInCookie(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	handler := NewAuthHandler(newTestService(), "http://localhost:3000/auth/callback")
+	router := gin.New()
+	router.GET("/login", handler.Login)
+
+	var states []string
+	var cookieValue string
+	for i := 0; i < 2; i++ {
+		request := httptest.NewRequest(http.MethodGet, "/login", nil)
+		if cookieValue != "" {
+			request.AddCookie(&http.Cookie{Name: stateCookieName, Value: cookieValue})
+		}
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+
+		var body struct {
+			State string `json:"state"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		cookies := recorder.Result().Cookies()
+		if len(cookies) != 1 {
+			t.Fatalf("want one cookie, got %v", cookies)
+		}
+		states = append(states, body.State)
+		cookieValue = cookies[0].Value
+	}
+
+	for _, state := range states {
+		if !containsState(cookieValue, state) {
+			t.Fatalf("cookie %q should contain state %q from an earlier login", cookieValue, state)
+		}
+	}
+}
+
+func TestLoginSetsSecureCookieBehindTLSProxy(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	handler := NewAuthHandler(newTestService(), "https://app.example/auth/callback")
+	router := gin.New()
+	router.GET("/login", handler.Login)
+
+	request := httptest.NewRequest(http.MethodGet, "/login", nil)
+	request.Header.Set("X-Forwarded-Proto", "https")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+
+	cookies := recorder.Result().Cookies()
+	if len(cookies) != 1 || !cookies[0].Secure {
+		t.Fatalf("cookie should be Secure behind an https proxy, got %v", cookies)
+	}
+}
+
 func TestCallbackRejectsMissingOrMismatchedStateCookie(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

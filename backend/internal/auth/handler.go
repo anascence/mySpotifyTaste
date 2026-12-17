@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v4"
@@ -12,9 +13,12 @@ import (
 	"myspotifytaste/internal/middleware"
 )
 
-const stateCookieName = "oauth_state"
-
-const stateCookiePath = "/api/auth"
+const (
+	stateCookieName = "oauth_state"
+	stateCookiePath = "/api/auth"
+	stateSeparator  = "."
+	maxCookieStates = 5
+)
 
 type AuthHandler struct {
 	service     *SpotifyAuthService
@@ -44,9 +48,13 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 
 	// The cookie ties the state to this browser, so a callback URL completed
-	// in another browser is rejected.
-	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(stateCookieName, state, int(stateTTL.Seconds()), stateCookiePath, "", c.Request.TLS != nil, true)
+	// in another browser is rejected. A few recent states are kept so that two
+	// logins started in parallel do not cancel each other.
+	states := append(cookieStates(c), state)
+	if len(states) > maxCookieStates {
+		states = states[len(states)-maxCookieStates:]
+	}
+	setStateCookie(c, strings.Join(states, stateSeparator), int(stateTTL.Seconds()))
 
 	c.JSON(http.StatusOK, gin.H{
 		"login_url": url,
@@ -68,12 +76,11 @@ func (h *AuthHandler) Callback(c *gin.Context) {
 	}
 
 	cookieState, err := c.Cookie(stateCookieName)
-	if err != nil || subtle.ConstantTimeCompare([]byte(cookieState), []byte(state)) != 1 {
+	if err != nil || !containsState(cookieState, state) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid state parameter"})
 		return
 	}
-	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(stateCookieName, "", -1, stateCookiePath, "", c.Request.TLS != nil, true)
+	setStateCookie(c, "", -1)
 
 	token, user, err := h.service.Exchange(c, code, state)
 	if err != nil {
@@ -88,6 +95,47 @@ func (h *AuthHandler) Callback(c *gin.Context) {
 	}
 
 	c.Redirect(http.StatusTemporaryRedirect, h.frontendCallbackURL(jwtToken, user))
+}
+
+// setStateCookie writes or clears (maxAge < 0) the oauth_state cookie.
+func setStateCookie(c *gin.Context, value string, maxAge int) {
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(stateCookieName, value, maxAge, stateCookiePath, "", isSecureRequest(c), true)
+}
+
+// isSecureRequest reports whether the browser reached us over HTTPS, either
+// directly or through a proxy that terminated TLS.
+func isSecureRequest(c *gin.Context) bool {
+	return c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+}
+
+// cookieStates returns the state values stored in the oauth_state cookie.
+func cookieStates(c *gin.Context) []string {
+	raw, err := c.Cookie(stateCookieName)
+	if err != nil {
+		return nil
+	}
+	var states []string
+	for _, state := range strings.Split(raw, stateSeparator) {
+		if state != "" {
+			states = append(states, state)
+		}
+	}
+	return states
+}
+
+// containsState reports whether the cookie carries the given state.
+func containsState(cookieValue, state string) bool {
+	if state == "" {
+		return false
+	}
+	found := false
+	for _, candidate := range strings.Split(cookieValue, stateSeparator) {
+		if subtle.ConstantTimeCompare([]byte(candidate), []byte(state)) == 1 {
+			found = true
+		}
+	}
+	return found
 }
 
 // frontendCallbackURL builds the redirect back to the frontend with the session
