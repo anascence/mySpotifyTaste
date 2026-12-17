@@ -34,7 +34,6 @@ func main() {
 
 	// Initialize services
 	authService := auth.NewSpotifyAuthService(clientID, clientSecret, redirectURL, jwtSecret)
-	spotifyService := spotify.NewService()
 
 	r := gin.Default()
 	r.Use(middleware.CORS(allowedOrigins))
@@ -59,7 +58,7 @@ func main() {
 
 	// Protected routes
 	protected := r.Group("/api", middleware.AuthMiddleware(jwtSecret))
-	spotify.NewHandler(spotifyService).RegisterRoutes(protected)
+	spotify.RegisterRoutes(protected)
 
 	log.Printf("Starting server on port %s", port)
 	if err := r.Run(":" + port); err != nil {

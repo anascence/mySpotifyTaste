@@ -7,14 +7,7 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// Service calls the Spotify Web API on behalf of a single user's access token.
-type Service struct{}
-
-func NewService() *Service {
-	return &Service{}
-}
-
-func (s *Service) client(ctx context.Context, accessToken string) *spotify.Client {
+func client(ctx context.Context, accessToken string) *spotify.Client {
 	httpClient := oauth2.NewClient(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: accessToken}))
 	return spotify.New(httpClient)
 }
@@ -32,16 +25,16 @@ func parseTimeRange(value string) spotify.Range {
 	}
 }
 
-func (s *Service) GetProfile(ctx context.Context, accessToken string) (*spotify.PrivateUser, error) {
-	return s.client(ctx, accessToken).CurrentUser(ctx)
+func getProfile(ctx context.Context, accessToken string) (*spotify.PrivateUser, error) {
+	return client(ctx, accessToken).CurrentUser(ctx)
 }
 
-func (s *Service) GetCurrentlyPlaying(ctx context.Context, accessToken string) (*spotify.CurrentlyPlaying, error) {
-	return s.client(ctx, accessToken).PlayerCurrentlyPlaying(ctx)
+func getCurrentlyPlaying(ctx context.Context, accessToken string) (*spotify.CurrentlyPlaying, error) {
+	return client(ctx, accessToken).PlayerCurrentlyPlaying(ctx)
 }
 
-func (s *Service) GetTopTracks(ctx context.Context, accessToken string, timeRange string, limit int) ([]spotify.FullTrack, error) {
-	tracks, err := s.client(ctx, accessToken).CurrentUsersTopTracks(ctx,
+func getTopTracks(ctx context.Context, accessToken string, timeRange string, limit int) ([]spotify.FullTrack, error) {
+	tracks, err := client(ctx, accessToken).CurrentUsersTopTracks(ctx,
 		spotify.Limit(limit), spotify.Timerange(parseTimeRange(timeRange)))
 	if err != nil {
 		return nil, err
@@ -49,8 +42,8 @@ func (s *Service) GetTopTracks(ctx context.Context, accessToken string, timeRang
 	return tracks.Tracks, nil
 }
 
-func (s *Service) GetTopArtists(ctx context.Context, accessToken string, timeRange string, limit int) ([]spotify.FullArtist, error) {
-	artists, err := s.client(ctx, accessToken).CurrentUsersTopArtists(ctx,
+func getTopArtists(ctx context.Context, accessToken string, timeRange string, limit int) ([]spotify.FullArtist, error) {
+	artists, err := client(ctx, accessToken).CurrentUsersTopArtists(ctx,
 		spotify.Limit(limit), spotify.Timerange(parseTimeRange(timeRange)))
 	if err != nil {
 		return nil, err
@@ -58,8 +51,8 @@ func (s *Service) GetTopArtists(ctx context.Context, accessToken string, timeRan
 	return artists.Artists, nil
 }
 
-// GetRecentlyPlayed gets the user's recently played tracks
-func (s *Service) GetRecentlyPlayed(ctx context.Context, accessToken string, limit int) ([]spotify.RecentlyPlayedItem, error) {
-	return s.client(ctx, accessToken).PlayerRecentlyPlayedOpt(ctx,
+// getRecentlyPlayed gets the user's recently played tracks
+func getRecentlyPlayed(ctx context.Context, accessToken string, limit int) ([]spotify.RecentlyPlayedItem, error) {
+	return client(ctx, accessToken).PlayerRecentlyPlayedOpt(ctx,
 		&spotify.RecentlyPlayedOptions{Limit: spotify.Numeric(limit)})
 }

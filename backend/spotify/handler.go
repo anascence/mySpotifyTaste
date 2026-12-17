@@ -12,24 +12,14 @@ const (
 	maxLimit     = 50
 )
 
-type Handler struct {
-	service *Service
-}
-
-func NewHandler(service *Service) *Handler {
-	return &Handler{
-		service: service,
-	}
-}
-
 // RegisterRoutes registers the Spotify routes with the provided router
-func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
+func RegisterRoutes(r *gin.RouterGroup) {
 	group := r.Group("/spotify")
-	group.GET("/now-playing", h.GetCurrentlyPlaying)
-	group.GET("/top-tracks", h.GetTopTracks)
-	group.GET("/top-artists", h.GetTopArtists)
-	group.GET("/recently-played", h.GetRecentlyPlayed)
-	group.GET("/me", h.GetUserProfile)
+	group.GET("/now-playing", handleCurrentlyPlaying)
+	group.GET("/top-tracks", handleTopTracks)
+	group.GET("/top-artists", handleTopArtists)
+	group.GET("/recently-played", handleRecentlyPlayed)
+	group.GET("/me", handleProfile)
 }
 
 // requireSpotifyToken returns the access token stored by the auth middleware,
@@ -54,14 +44,14 @@ func limitFromQuery(c *gin.Context) int {
 	return limit
 }
 
-// GetUserProfile gets the authenticated user's profile
-func (h *Handler) GetUserProfile(c *gin.Context) {
+// handleProfile gets the authenticated user's profile
+func handleProfile(c *gin.Context) {
 	token, ok := requireSpotifyToken(c)
 	if !ok {
 		return
 	}
 
-	user, err := h.service.GetProfile(c, token)
+	user, err := getProfile(c, token)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get user profile"})
 		return
@@ -70,14 +60,14 @@ func (h *Handler) GetUserProfile(c *gin.Context) {
 	c.JSON(http.StatusOK, user)
 }
 
-// GetCurrentlyPlaying gets the user's currently playing track
-func (h *Handler) GetCurrentlyPlaying(c *gin.Context) {
+// handleCurrentlyPlaying gets the user's currently playing track
+func handleCurrentlyPlaying(c *gin.Context) {
 	token, ok := requireSpotifyToken(c)
 	if !ok {
 		return
 	}
 
-	currentlyPlaying, err := h.service.GetCurrentlyPlaying(c, token)
+	currentlyPlaying, err := getCurrentlyPlaying(c, token)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get currently playing track"})
 		return
@@ -95,14 +85,14 @@ func (h *Handler) GetCurrentlyPlaying(c *gin.Context) {
 	})
 }
 
-// GetTopTracks gets the user's top tracks
-func (h *Handler) GetTopTracks(c *gin.Context) {
+// handleTopTracks gets the user's top tracks
+func handleTopTracks(c *gin.Context) {
 	token, ok := requireSpotifyToken(c)
 	if !ok {
 		return
 	}
 
-	tracks, err := h.service.GetTopTracks(c, token, c.DefaultQuery("time_range", "medium_term"), limitFromQuery(c))
+	tracks, err := getTopTracks(c, token, c.DefaultQuery("time_range", "medium_term"), limitFromQuery(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get top tracks"})
 		return
@@ -114,14 +104,14 @@ func (h *Handler) GetTopTracks(c *gin.Context) {
 	})
 }
 
-// GetTopArtists gets the user's top artists
-func (h *Handler) GetTopArtists(c *gin.Context) {
+// handleTopArtists gets the user's top artists
+func handleTopArtists(c *gin.Context) {
 	token, ok := requireSpotifyToken(c)
 	if !ok {
 		return
 	}
 
-	artists, err := h.service.GetTopArtists(c, token, c.DefaultQuery("time_range", "medium_term"), limitFromQuery(c))
+	artists, err := getTopArtists(c, token, c.DefaultQuery("time_range", "medium_term"), limitFromQuery(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get top artists"})
 		return
@@ -133,13 +123,13 @@ func (h *Handler) GetTopArtists(c *gin.Context) {
 	})
 }
 
-func (h *Handler) GetRecentlyPlayed(c *gin.Context) {
+func handleRecentlyPlayed(c *gin.Context) {
 	token, ok := requireSpotifyToken(c)
 	if !ok {
 		return
 	}
 
-	recentlyPlayed, err := h.service.GetRecentlyPlayed(c, token, limitFromQuery(c))
+	recentlyPlayed, err := getRecentlyPlayed(c, token, limitFromQuery(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get recently played tracks"})
 		return
