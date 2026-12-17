@@ -7,26 +7,28 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v4"
+
+	"myspotifytaste/internal/middleware"
 )
 
 type AuthHandler struct {
-	service *SpotifyAuthService
+	service     *SpotifyAuthService
+	frontendURL string
 }
 
-func NewAuthHandler(service *SpotifyAuthService) *AuthHandler {
+func NewAuthHandler(service *SpotifyAuthService, frontendURL string) *AuthHandler {
 	return &AuthHandler{
-		service: service,
+		service:     service,
+		frontendURL: frontendURL,
 	}
 }
 
-func (h *AuthHandler) RegisterRoutes(r *gin.Engine) {
-	// Public auth routes
-	auth := r.Group("/auth")
-	{
-		auth.GET("/login", h.Login)
-		auth.GET("/callback", h.Callback)
-		auth.GET("/refresh", h.RefreshToken)
-	}
+// RegisterRoutes mounts the auth endpoints under the given group.
+func (h *AuthHandler) RegisterRoutes(r *gin.RouterGroup) {
+	r.GET("/login", h.Login)
+	r.GET("/callback", h.Callback)
+	r.GET("/refresh", h.RefreshToken)
 }
 
 // Login initiates the Spotify OAuth flow
@@ -46,7 +48,6 @@ func (h *AuthHandler) Login(c *gin.Context) {
 func (h *AuthHandler) Callback(c *gin.Context) {
 	code := c.Query("code")
 	state := c.Query("state")
-	redirectURL := c.Query("redirect_uri")
 
 	if code == "" {
 		if errMsg := c.Query("error"); errMsg != "" {
@@ -56,12 +57,6 @@ func (h *AuthHandler) Callback(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Missing authorization code"})
 		return
 	}
-
-	// if !h.service.ValidateState(state) {
-	// 	c.JSON(400, gin.H{"error": "Invalid state parameter"})
-	// 	return
-	// }
-
 
 	token, user, err := h.service.Exchange(c, code, state)
 	if err != nil {
@@ -75,19 +70,21 @@ func (h *AuthHandler) Callback(c *gin.Context) {
 		return
 	}
 
-	frontendURL := "http://localhost:3000/auth/callback"
-	if redirectURL != "" {
-		frontendURL = redirectURL
+	c.Redirect(http.StatusTemporaryRedirect, h.frontendCallbackURL(jwtToken, user))
+}
+
+// frontendCallbackURL builds the redirect back to the frontend with the session
+// token and the user's public profile in the query string.
+func (h *AuthHandler) frontendCallbackURL(jwtToken string, user *User) string {
+	query := url.Values{}
+	query.Set("token", jwtToken)
+	query.Set("user", encodeUserToJSON(user))
+
+	separator := "?"
+	if strings.Contains(h.frontendURL, "?") {
+		separator = "&"
 	}
-
-	frontendURL += "?token=" + jwtToken + "&user=" + encodeUserToJSON(user)
-
-	c.Redirect(http.StatusTemporaryRedirect, frontendURL)
-	// c.JSON(200, gin.H{
-	// 	"token": jwtToken,
-	// 	"user":  user,
-	// })
-
+	return h.frontendURL + separator + query.Encode()
 }
 
 func encodeUserToJSON(user *User) string {
@@ -95,31 +92,24 @@ func encodeUserToJSON(user *User) string {
 	if err != nil {
 		return ""
 	}
-	return url.QueryEscape(string(jsonBytes))
+	return string(jsonBytes)
 }
 
 func (h *AuthHandler) RefreshToken(c *gin.Context) {
-	authHeader := c.GetHeader("Authorization")
-	if authHeader == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authorization header required"})
+	jwtToken, ok := middleware.BearerToken(c.GetHeader("Authorization"))
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid authorization header"})
 		return
 	}
 
-	tokenParts := strings.Split(authHeader, " ")
-	if len(tokenParts) != 2 || tokenParts[0] != "Bearer" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid authorization format"})
-		return
-	}
-	jwtToken := tokenParts[1]
-
-	claims, err := h.service.ParseAndValidateJWT(jwtToken)
+	claims, err := middleware.ParseClaims(jwtToken, string(h.service.jwtSecret))
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid token"})
 		return
 	}
 
-	refreshToken, ok := claims["refresh_token"].(string)
-	if !ok || refreshToken == "" {
+	refreshToken, _ := claims["refresh_token"].(string)
+	if refreshToken == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "No refresh token available"})
 		return
 	}
@@ -130,14 +120,7 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 		return
 	}
 
-	user := &User{
-		ID:           claims["sub"].(string),
-		DisplayName:  claims["name"].(string),
-		Email:        claims["email"].(string),
-		ProfileImage: claims["profile_image"].(string),
-	}
-
-	newJWT, err := h.service.GenerateJWT(user, newToken)
+	newJWT, err := h.service.GenerateJWT(userFromClaims(claims), newToken)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate new token"})
 		return
@@ -146,4 +129,18 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"token": newJWT,
 	})
+}
+
+// userFromClaims rebuilds the user profile stored in the session token.
+func userFromClaims(claims jwt.MapClaims) *User {
+	str := func(key string) string {
+		value, _ := claims[key].(string)
+		return value
+	}
+	return &User{
+		ID:           str("sub"),
+		DisplayName:  str("name"),
+		Email:        str("email"),
+		ProfileImage: str("profile_image"),
+	}
 }
