@@ -167,16 +167,29 @@ func containsState(states []string, state string) bool {
 }
 
 // frontendCallbackURL builds the redirect back to the frontend with the session
-// token and the user's public profile in the query string.
+// token and the user's public profile in the URL fragment. Browsers do not
+// send fragments to servers, so the token stays out of access logs and Referer
+// headers; a hash route in frontendURL is kept and the values are appended as
+// its query string.
 func (h *AuthHandler) frontendCallbackURL(jwtToken string, user *User) string {
 	target, err := url.Parse(h.frontendURL)
 	if err != nil {
 		return h.frontendURL
 	}
-	query := target.Query()
-	query.Set("token", jwtToken)
-	query.Set("user", encodeUserToJSON(user))
-	target.RawQuery = query.Encode()
+
+	values := url.Values{}
+	values.Set("token", jwtToken)
+	values.Set("user", encodeUserToJSON(user))
+
+	if target.Fragment == "" {
+		target.Fragment = values.Encode()
+	} else {
+		separator := "?"
+		if strings.Contains(target.Fragment, "?") {
+			separator = "&"
+		}
+		target.Fragment += separator + values.Encode()
+	}
 	return target.String()
 }
 

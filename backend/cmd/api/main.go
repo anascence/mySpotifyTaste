@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -30,6 +31,9 @@ func main() {
 	// Validate required environment variables
 	if clientID == "" || clientSecret == "" || redirectURL == "" || jwtSecret == "" {
 		log.Fatal("Missing required environment variables")
+	}
+	if _, err := url.Parse(frontendURL); err != nil {
+		log.Fatalf("Invalid FRONTEND_URL: %v", err)
 	}
 
 	// Initialize services

@@ -5,13 +5,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v4"
 )
 
-func TestFrontendCallbackURLKeepsExistingQuery(t *testing.T) {
+func TestFrontendCallbackURLPutsTokenInFragment(t *testing.T) {
 	handler := NewAuthHandler(newTestService(), "https://app.example/auth/callback?from=spotify")
 	user := &User{ID: "u1", DisplayName: "Test User"}
 
@@ -21,18 +22,25 @@ func TestFrontendCallbackURLKeepsExistingQuery(t *testing.T) {
 		t.Fatalf("url.Parse: %v", err)
 	}
 
-	query := parsed.Query()
-	if query.Get("from") != "spotify" {
+	if parsed.Query().Get("from") != "spotify" {
 		t.Fatalf("existing query parameter lost: %s", got)
 	}
-	if query.Get("token") != "jwt-token" {
-		t.Fatalf("token = %q, want jwt-token", query.Get("token"))
-	}
-	if query.Get("user") == "" {
-		t.Fatalf("user parameter missing: %s", got)
+	if parsed.Query().Get("token") != "" {
+		t.Fatalf("token must not be in the query string: %s", got)
 	}
 	if parsed.Host != "app.example" {
 		t.Fatalf("host = %q, want app.example", parsed.Host)
+	}
+
+	fragment, err := url.ParseQuery(parsed.Fragment)
+	if err != nil {
+		t.Fatalf("parse fragment: %v", err)
+	}
+	if fragment.Get("token") != "jwt-token" {
+		t.Fatalf("fragment token = %q, want jwt-token (url: %s)", fragment.Get("token"), got)
+	}
+	if fragment.Get("user") == "" {
+		t.Fatalf("user parameter missing from fragment: %s", got)
 	}
 }
 
@@ -45,11 +53,16 @@ func TestFrontendCallbackURLKeepsFragment(t *testing.T) {
 		t.Fatalf("url.Parse: %v", err)
 	}
 
-	if parsed.Fragment != "/auth/callback" {
-		t.Fatalf("fragment = %q, want /auth/callback (url: %s)", parsed.Fragment, got)
+	route, query, found := strings.Cut(parsed.Fragment, "?")
+	if !found || route != "/auth/callback" {
+		t.Fatalf("hash route lost, fragment = %q (url: %s)", parsed.Fragment, got)
 	}
-	if parsed.Query().Get("token") != "jwt-token" {
-		t.Fatalf("token must stay in the query string, got url: %s", got)
+	fragment, err := url.ParseQuery(query)
+	if err != nil {
+		t.Fatalf("parse fragment query: %v", err)
+	}
+	if fragment.Get("token") != "jwt-token" {
+		t.Fatalf("fragment token = %q, want jwt-token (url: %s)", fragment.Get("token"), got)
 	}
 }
 

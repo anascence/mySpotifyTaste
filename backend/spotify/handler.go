@@ -2,6 +2,7 @@ package spotify
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 
@@ -44,6 +45,7 @@ func writeSpotifyError(c *gin.Context, err error, message string) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Spotify token expired"})
 		return
 	}
+	log.Printf("spotify request failed: %v", err)
 	c.JSON(http.StatusInternalServerError, gin.H{"error": message})
 }
 
