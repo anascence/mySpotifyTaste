@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v4"
@@ -12,6 +13,14 @@ import (
 	spotifyauth "github.com/zmb3/spotify/v2/auth"
 	"golang.org/x/oauth2"
 )
+
+const (
+	stateTTL   = 15 * time.Minute
+	sessionTTL = 24 * time.Hour
+)
+
+// ErrInvalidState is returned when the OAuth state is unknown, already used or expired.
+var ErrInvalidState = errors.New("invalid or expired state")
 
 type User struct {
 	ID           string `json:"id"`
@@ -23,7 +32,8 @@ type User struct {
 type SpotifyAuthService struct {
 	authenticator *spotifyauth.Authenticator
 	jwtSecret     []byte
-	stateStore    map[string]time.Time
+	mu            sync.Mutex
+	states        map[string]time.Time
 }
 
 func NewSpotifyAuthService(clientID, clientSecret, redirectURL, jwtSecret string) *SpotifyAuthService {
@@ -45,40 +55,50 @@ func NewSpotifyAuthService(clientID, clientSecret, redirectURL, jwtSecret string
 	return &SpotifyAuthService{
 		authenticator: auth,
 		jwtSecret:     []byte(jwtSecret),
-		stateStore:    make(map[string]time.Time),
+		states:        make(map[string]time.Time),
 	}
 }
 
+// GetAuthURL returns the Spotify consent URL and the one-time state value that
+// must come back on the callback. Expired states are dropped on the way.
 func (s *SpotifyAuthService) GetAuthURL() (string, string, error) {
 	b := make([]byte, 32)
-	_, err := rand.Read(b)
-	if err != nil {
+	if _, err := rand.Read(b); err != nil {
 		return "", "", err
 	}
-	state := base64.URLEncoding.EncodeToString(b)
-	s.stateStore[state] = time.Now().Add(15 * time.Minute)
-	url := s.authenticator.AuthURL(state)
-	return url, state, nil
+	state := base64.RawURLEncoding.EncodeToString(b)
+
+	s.mu.Lock()
+	now := time.Now()
+	for key, expiry := range s.states {
+		if now.After(expiry) {
+			delete(s.states, key)
+		}
+	}
+	s.states[state] = now.Add(stateTTL)
+	s.mu.Unlock()
+
+	return s.authenticator.AuthURL(state), state, nil
 }
 
-// ValidateState checks if the state is valid and not expired
-func (s *SpotifyAuthService) ValidateState(state string) bool {
-	// expiryTime, exists := s.stateStore[state]
-	// if !exists {
-	// 	return false
-	// }
-	// if time.Now().After(expiryTime) {
-	// 	delete(s.stateStore, state)
-	// 	return false
-	// }
-	// delete(s.stateStore, state)
-	return true
+// ConsumeState reports whether state was issued by this service and is still
+// fresh. A state is accepted once: it is removed on the first check.
+func (s *SpotifyAuthService) ConsumeState(state string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	expiry, exists := s.states[state]
+	if !exists {
+		return false
+	}
+	delete(s.states, state)
+	return time.Now().Before(expiry)
 }
 
 // Exchange exchanges the auth code for tokens and gets user info
 func (s *SpotifyAuthService) Exchange(ctx context.Context, code, state string) (*oauth2.Token, *User, error) {
-	if !s.ValidateState(state) {
-		return nil, nil, errors.New("invalid or expired state")
+	if !s.ConsumeState(state) {
+		return nil, nil, ErrInvalidState
 	}
 
 	token, err := s.authenticator.Exchange(ctx, code)
@@ -93,31 +113,33 @@ func (s *SpotifyAuthService) Exchange(ctx context.Context, code, state string) (
 		return nil, nil, err
 	}
 
-	profileImage := ""
-	if len(spotifyUser.Images) > 0 {
-		largestImage := spotifyUser.Images[1]
-		for _, img := range spotifyUser.Images {
-			if img.Width > largestImage.Width {
-				largestImage = img
-			}
-		}
-		profileImage = largestImage.URL
-	}
-
 	user := &User{
 		ID:           spotifyUser.ID,
 		DisplayName:  spotifyUser.DisplayName,
 		Email:        spotifyUser.Email,
-		ProfileImage: profileImage,
+		ProfileImage: largestImageURL(spotifyUser.Images),
 	}
 	return token, user, nil
 }
 
-func (s *SpotifyAuthService) GenerateJWT(user *User, spotifyToken *oauth2.Token) (string, error) {
-	expiresAt := time.Now().Add(time.Hour)
-	if !spotifyToken.Expiry.IsZero() {
-		expiresAt = spotifyToken.Expiry
+// largestImageURL returns the URL of the widest image, or "" when there is none.
+func largestImageURL(images []spotify.Image) string {
+	if len(images) == 0 {
+		return ""
 	}
+	largest := images[0]
+	for _, img := range images[1:] {
+		if img.Width > largest.Width {
+			largest = img
+		}
+	}
+	return largest.URL
+}
+
+// GenerateJWT signs a session token that outlives the Spotify access token, so
+// the refresh token inside it stays reachable while the Spotify token expires.
+func (s *SpotifyAuthService) GenerateJWT(user *User, spotifyToken *oauth2.Token) (string, error) {
+	now := time.Now()
 	claims := jwt.MapClaims{
 		"sub":           user.ID,
 		"name":          user.DisplayName,
@@ -125,8 +147,8 @@ func (s *SpotifyAuthService) GenerateJWT(user *User, spotifyToken *oauth2.Token)
 		"profile_image": user.ProfileImage,
 		"spotify_token": spotifyToken.AccessToken,
 		"refresh_token": spotifyToken.RefreshToken,
-		"exp":           expiresAt.Unix(),
-		"iat":           time.Now().Unix(),
+		"exp":           now.Add(sessionTTL).Unix(),
+		"iat":           now.Unix(),
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	tokenString, err := token.SignedString(s.jwtSecret)
@@ -146,21 +168,4 @@ func (s *SpotifyAuthService) RefreshSpotifyToken(ctx context.Context, refreshTok
 		return nil, err
 	}
 	return newToken, nil
-}
-
-// ParseAndValidateJWT parses and validates a JWT token
-func (s *SpotifyAuthService) ParseAndValidateJWT(tokenString string) (jwt.MapClaims, error) {
-	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, errors.New("unexpected signing method")
-		}
-		return s.jwtSecret, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if claims, ok := token.Claims.(jwt.MapClaims); ok && token.Valid {
-		return claims, nil
-	}
-	return nil, errors.New("invalid token")
 }

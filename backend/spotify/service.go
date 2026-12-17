@@ -2,98 +2,57 @@ package spotify
 
 import (
 	"context"
-	"time"
 
 	"github.com/zmb3/spotify/v2"
-	spotifyauth "github.com/zmb3/spotify/v2/auth"
 	"golang.org/x/oauth2"
 )
 
-type Service struct {
-	auth *spotifyauth.Authenticator
-}
-
-func NewService(clientID, clientSecret string) *Service {
-	auth := spotifyauth.New(
-		spotifyauth.WithClientID(clientID),
-		spotifyauth.WithClientSecret(clientSecret),
-	)
-
-	return &Service{
-		auth: auth,
-	}
-}
-
-func (s *Service) GetClient(accessToken string) *spotify.Client {
-	token := &oauth2.Token{
-		AccessToken: accessToken,
-		TokenType:   "Bearer",
-		Expiry:      time.Now().Add(time.Hour),
-	}
-
-	httpClient := s.auth.Client(context.Background(), token)
+func client(ctx context.Context, accessToken string) *spotify.Client {
+	httpClient := oauth2.NewClient(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: accessToken}))
 	return spotify.New(httpClient)
 }
 
-func (s *Service) GetCurrentlyPlaying(ctx context.Context, accessToken string) (*spotify.CurrentlyPlaying, error) {
-	client := s.GetClient(accessToken)
-	return client.PlayerCurrentlyPlaying(ctx)
+// parseTimeRange maps the public time_range value to a Spotify range.
+// Unknown values fall back to medium_term.
+func parseTimeRange(value string) spotify.Range {
+	switch value {
+	case "short_term":
+		return spotify.ShortTermRange
+	case "long_term":
+		return spotify.LongTermRange
+	default:
+		return spotify.MediumTermRange
+	}
 }
 
-func (s *Service) GetTopTracks(ctx context.Context, accessToken string, timeRange string, limit int) ([]spotify.FullTrack, error) {
-	client := s.GetClient(accessToken)
+func getProfile(ctx context.Context, accessToken string) (*spotify.PrivateUser, error) {
+	return client(ctx, accessToken).CurrentUser(ctx)
+}
 
-	var timeRangeEnum spotify.Range
-	switch timeRange {
-	case "short_term":
-		timeRangeEnum = spotify.ShortTermRange
-	case "medium_term":
-		timeRangeEnum = spotify.MediumTermRange
-	case "long_term":
-		timeRangeEnum = spotify.LongTermRange
-	default:
-		timeRangeEnum = spotify.MediumTermRange
-	}
+func getCurrentlyPlaying(ctx context.Context, accessToken string) (*spotify.CurrentlyPlaying, error) {
+	return client(ctx, accessToken).PlayerCurrentlyPlaying(ctx)
+}
 
-	tracks, err := client.CurrentUsersTopTracks(ctx, spotify.Limit(limit), spotify.Timerange(timeRangeEnum))
+func getTopTracks(ctx context.Context, accessToken string, timeRange string, limit int) ([]spotify.FullTrack, error) {
+	tracks, err := client(ctx, accessToken).CurrentUsersTopTracks(ctx,
+		spotify.Limit(limit), spotify.Timerange(parseTimeRange(timeRange)))
 	if err != nil {
 		return nil, err
 	}
-
 	return tracks.Tracks, nil
 }
 
-func (s *Service) GetTopArtists(ctx context.Context, accessToken string, timeRange string, limit int) ([]spotify.FullArtist, error) {
-	client := s.GetClient(accessToken)
-
-	var timeRangeEnum spotify.Range
-	switch timeRange {
-	case "short_term":
-		timeRangeEnum = spotify.ShortTermRange
-	case "medium_term":
-		timeRangeEnum = spotify.MediumTermRange
-	case "long_term":
-		timeRangeEnum = spotify.LongTermRange
-	default:
-		timeRangeEnum = spotify.MediumTermRange
-	}
-
-	artists, err := client.CurrentUsersTopArtists(ctx, spotify.Limit(limit), spotify.Timerange(timeRangeEnum))
+func getTopArtists(ctx context.Context, accessToken string, timeRange string, limit int) ([]spotify.FullArtist, error) {
+	artists, err := client(ctx, accessToken).CurrentUsersTopArtists(ctx,
+		spotify.Limit(limit), spotify.Timerange(parseTimeRange(timeRange)))
 	if err != nil {
 		return nil, err
 	}
-
 	return artists.Artists, nil
 }
 
-// GetRecentlyPlayed gets the user's recently played tracks
-func (s *Service) GetRecentlyPlayed(ctx context.Context, accessToken string) ([]spotify.RecentlyPlayedItem, error) {
-	client := s.GetClient(accessToken)
-
-	recentlyPlayed, err := client.PlayerRecentlyPlayed(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	return recentlyPlayed, nil
+// getRecentlyPlayed gets the user's recently played tracks
+func getRecentlyPlayed(ctx context.Context, accessToken string, limit int) ([]spotify.RecentlyPlayedItem, error) {
+	return client(ctx, accessToken).PlayerRecentlyPlayedOpt(ctx,
+		&spotify.RecentlyPlayedOptions{Limit: spotify.Numeric(limit)})
 }

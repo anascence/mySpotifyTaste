@@ -1,64 +1,90 @@
 package spotify
 
 import (
+	"errors"
+	"log"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/zmb3/spotify/v2"
 )
 
-type Handler struct {
-	service *Service
+const (
+	defaultLimit = 20
+	maxLimit     = 50
+)
+
+// RegisterRoutes registers the Spotify routes with the provided router
+func RegisterRoutes(r *gin.RouterGroup) {
+	group := r.Group("/spotify")
+	group.GET("/now-playing", handleCurrentlyPlaying)
+	group.GET("/top-tracks", handleTopTracks)
+	group.GET("/top-artists", handleTopArtists)
+	group.GET("/recently-played", handleRecentlyPlayed)
+	group.GET("/me", handleProfile)
 }
 
-func NewHandler(service *Service) *Handler {
-	return &Handler{
-		service: service,
-	}
-}
-
-// GetUserProfile gets the authenticated user's profile
-func (h *Handler) GetUserProfile(c *gin.Context) {
-	token, exists := c.Get("spotify_token")
-	if !exists {
+// requireSpotifyToken returns the access token stored by the auth middleware,
+// or answers 401 and reports false when there is none.
+func requireSpotifyToken(c *gin.Context) (string, bool) {
+	value, exists := c.Get("spotify_token")
+	token, ok := value.(string)
+	if !exists || !ok || token == "" {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "No Spotify token available"})
+		return "", false
+	}
+	return token, true
+}
+
+// writeSpotifyError answers 401 when Spotify rejected our access token, so the
+// frontend knows to call /api/auth/refresh, and 500 for anything else.
+func writeSpotifyError(c *gin.Context, err error, message string) {
+	var spotifyErr spotify.Error
+	if errors.As(err, &spotifyErr) && spotifyErr.Status == http.StatusUnauthorized {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Spotify token expired"})
+		return
+	}
+	log.Printf("spotify request failed: %v", err)
+	c.JSON(http.StatusInternalServerError, gin.H{"error": message})
+}
+
+// limitFromQuery reads the limit query parameter, falling back to defaultLimit
+// when it is missing, not a number, or outside 1..maxLimit.
+func limitFromQuery(c *gin.Context) int {
+	limit, err := strconv.Atoi(c.DefaultQuery("limit", strconv.Itoa(defaultLimit)))
+	if err != nil || limit <= 0 || limit > maxLimit {
+		return defaultLimit
+	}
+	return limit
+}
+
+// handleProfile gets the authenticated user's profile
+func handleProfile(c *gin.Context) {
+	token, ok := requireSpotifyToken(c)
+	if !ok {
 		return
 	}
 
-	client := h.service.GetClient(token.(string))
-	user, err := client.CurrentUser(c)
+	user, err := getProfile(c, token)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get user profile"})
+		writeSpotifyError(c, err, "Failed to get user profile")
 		return
 	}
 
 	c.JSON(http.StatusOK, user)
 }
 
-// RegisterRoutes registers the Spotify routes with the provided router
-func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
-	spotify := r.Group("/spotify")
-	{
-		spotify.GET("/now-playing", h.GetCurrentlyPlaying)
-		spotify.GET("/top-tracks", h.GetTopTracks)
-		spotify.GET("/top-artists", h.GetTopArtists)
-		spotify.GET("/recently-played", h.GetRecentlyPlayed)
-		spotify.GET("/me", h.GetUserProfile)
-
-	}
-}
-
-// GetCurrentlyPlaying gets the user's currently playing track
-func (h *Handler) GetCurrentlyPlaying(c *gin.Context) {
-	token, exists := c.Get("spotify_token")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "No Spotify token available"})
+// handleCurrentlyPlaying gets the user's currently playing track
+func handleCurrentlyPlaying(c *gin.Context) {
+	token, ok := requireSpotifyToken(c)
+	if !ok {
 		return
 	}
 
-	currentlyPlaying, err := h.service.GetCurrentlyPlaying(c, token.(string))
+	currentlyPlaying, err := getCurrentlyPlaying(c, token)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get currently playing track"})
+		writeSpotifyError(c, err, "Failed to get currently playing track")
 		return
 	}
 
@@ -74,24 +100,16 @@ func (h *Handler) GetCurrentlyPlaying(c *gin.Context) {
 	})
 }
 
-// GetTopTracks gets the user's top tracks
-func (h *Handler) GetTopTracks(c *gin.Context) {
-	token, exists := c.Get("spotify_token")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "No Spotify token available"})
+// handleTopTracks gets the user's top tracks
+func handleTopTracks(c *gin.Context) {
+	token, ok := requireSpotifyToken(c)
+	if !ok {
 		return
 	}
 
-	timeRange := c.DefaultQuery("time_range", "medium_term")
-	limitStr := c.DefaultQuery("limit", "20")
-	limit, err := strconv.Atoi(limitStr)
-	if err != nil || limit <= 0 || limit > 50 {
-		limit = 20 // Default limit
-	}
-
-	tracks, err := h.service.GetTopTracks(c, token.(string), timeRange, limit)
+	tracks, err := getTopTracks(c, token, c.DefaultQuery("time_range", "medium_term"), limitFromQuery(c))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get top tracks"})
+		writeSpotifyError(c, err, "Failed to get top tracks")
 		return
 	}
 
@@ -101,24 +119,16 @@ func (h *Handler) GetTopTracks(c *gin.Context) {
 	})
 }
 
-// GetTopArtists gets the user's top artists
-func (h *Handler) GetTopArtists(c *gin.Context) {
-	token, exists := c.Get("spotify_token")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "No Spotify token available"})
+// handleTopArtists gets the user's top artists
+func handleTopArtists(c *gin.Context) {
+	token, ok := requireSpotifyToken(c)
+	if !ok {
 		return
 	}
 
-	timeRange := c.DefaultQuery("time_range", "medium_term")
-	limitStr := c.DefaultQuery("limit", "20")
-	limit, err := strconv.Atoi(limitStr)
-	if err != nil || limit <= 0 || limit > 50 {
-		limit = 20 // Default limit
-	}
-
-	artists, err := h.service.GetTopArtists(c, token.(string), timeRange, limit)
+	artists, err := getTopArtists(c, token, c.DefaultQuery("time_range", "medium_term"), limitFromQuery(c))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get top artists"})
+		writeSpotifyError(c, err, "Failed to get top artists")
 		return
 	}
 
@@ -128,22 +138,15 @@ func (h *Handler) GetTopArtists(c *gin.Context) {
 	})
 }
 
-func (h *Handler) GetRecentlyPlayed(c *gin.Context) {
-	token, exists := c.Get("spotify_token")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "No Spotify token available"})
+func handleRecentlyPlayed(c *gin.Context) {
+	token, ok := requireSpotifyToken(c)
+	if !ok {
 		return
 	}
 
-	limitStr := c.DefaultQuery("limit", "20")
-	limit, err := strconv.Atoi(limitStr)
-	if err != nil || limit <= 0 || limit > 50 {
-		limit = 20 // Default limit
-	}
-
-	recentlyPlayed, err := h.service.GetRecentlyPlayed(c, token.(string))
+	recentlyPlayed, err := getRecentlyPlayed(c, token, limitFromQuery(c))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get recently played tracks"})
+		writeSpotifyError(c, err, "Failed to get recently played tracks")
 		return
 	}
 
